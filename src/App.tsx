@@ -2,13 +2,17 @@ import { useCallback, useEffect, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
   auth,
-  authFetch,
   getAdminSessionToken,
   getVisitorSessionToken,
   logOutAll,
-  setAdminSessionToken,
 } from './lib/firebase.ts';
-import { signAdminToken } from './lib/passcode.ts';
+import {
+  EMPTY_SETTINGS,
+  fetchFirestoreEntranceInfo,
+  fetchFirestoreStoryPayload,
+  formatFriendlyFirestoreError,
+  syncFirestoreMember,
+} from './lib/firestore-story.ts';
 import type { AuthUser, EntranceInfo, StoryPayload } from './types/story.ts';
 import { useLanguage } from './i18n/LanguageContext.tsx';
 import { pickText } from './i18n/translations.ts';
@@ -28,46 +32,7 @@ import { AdminDashboard } from './components/AdminDashboard.tsx';
 import { AdminLoginModal } from './components/AdminLoginModal.tsx';
 
 const EMPTY_STORY_PAYLOAD: StoryPayload = {
-  settings: {
-    id: 0,
-    siteTitle: 'Our Love Story',
-    siteTitleBn: 'আমাদের ভালোবাসার গল্প',
-    tagline: 'Every Moment With You Is Special',
-    taglineBn: 'তোমার সাথে প্রতিটি মুহূর্তই বিশেষ',
-    partnerOneName: '',
-    partnerOneNameBn: '',
-    partnerTwoName: '',
-    partnerTwoNameBn: '',
-    relationshipStartDate: '',
-    anniversaryDate: '',
-    heroImageUrl: '',
-    heroSubtitle: '',
-    heroSubtitleBn: '',
-    welcomeTitle: 'Welcome to Our Private Sanctuary',
-    welcomeTitleBn: 'আমাদের নিভৃত ভুবনে স্বাগতম',
-    welcomeMessage:
-      'Enter your private invitation passcode or sign in with Google to open Our Love Story.',
-    welcomeMessageBn:
-      'আমাদের একান্ত ভালোবাসার ভুবনে প্রবেশ করতে তোমার ব্যক্তিগত পাসকোড দাও অথবা গুগল দিয়ে সাইন ইন করো।',
-    surpriseTitle: '',
-    surpriseTitleBn: '',
-    surpriseMessage: '',
-    surpriseMessageBn: '',
-    surprisePhotoUrl: '',
-    surpriseWishes: '',
-    surpriseWishesBn: '',
-    finalTitle: '',
-    finalTitleBn: '',
-    finalMessage: '',
-    finalMessageBn: '',
-    finalWishes: '',
-    finalWishesBn: '',
-    isDemoContent: false,
-    hasVisitorPasscode: false,
-    hasAdminPassword: false,
-    hasEnvAdminPassword: false,
-    updatedAt: '',
-  },
+  settings: EMPTY_SETTINGS,
   categories: [],
   memories: [],
   timeline: [],
@@ -94,14 +59,12 @@ export default function App() {
   const fetchEntrance = useCallback(async () => {
     setLoadingEntrance(true);
     try {
-      const res = await fetch('/api/entrance');
-      const contentType = res.headers.get('content-type') || '';
-      if (res.ok && contentType.includes('application/json')) {
-        const data = (await res.json()) as EntranceInfo;
-        setEntrance(data);
+      const firestoreEntrance = await fetchFirestoreEntranceInfo();
+      if (firestoreEntrance) {
+        setEntrance(firestoreEntrance);
       }
     } catch {
-      // ignore transient or static-host entrance fetch error
+      // ignore transient entrance fetch errors before login
     } finally {
       setLoadingEntrance(false);
     }
@@ -111,31 +74,16 @@ export default function App() {
     setLoadingStory(true);
     setStoryError('');
     try {
-      const res = await authFetch('/api/story');
-      const contentType = res.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) {
-        setStory((prev) => prev ?? EMPTY_STORY_PAYLOAD);
-        return;
-      }
-      const data = await res.json();
-      if (!res.ok) {
-        if (res.status === 404) {
-          setStory((prev) => prev ?? EMPTY_STORY_PAYLOAD);
-          return;
-        }
-        throw new Error(data.error || 'Unable to load story.');
-      }
-      setStory(data as StoryPayload);
+      const firestoreStory = await fetchFirestoreStoryPayload();
+      setStory(firestoreStory);
     } catch (err) {
-      if (user?.authType === 'firebase') {
-        setStory((prev) => prev ?? EMPTY_STORY_PAYLOAD);
-      } else {
-        setStoryError(err instanceof Error ? err.message : 'Unable to load story.');
-      }
+      const friendly = formatFriendlyFirestoreError(err, 'Unable to load story.');
+      setStoryError(friendly);
+      setStory((prev) => prev ?? EMPTY_STORY_PAYLOAD);
     } finally {
       setLoadingStory(false);
     }
-  }, [user?.authType]);
+  }, []);
 
   useEffect(() => {
     void fetchEntrance();
@@ -144,33 +92,19 @@ export default function App() {
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
       if (fbUser) {
-        setUser({
+        const baseUser: AuthUser = {
           uid: fbUser.uid,
           email: fbUser.email || '',
           displayName: fbUser.displayName || fbUser.email?.split('@')[0] || 'Member',
           role: 'visitor',
           authType: 'firebase',
-        });
+        };
+        setUser(baseUser);
         setAuthReady(true);
 
-        // Non-blocking background sync when a backend server is available
-        void fbUser
-          .getIdToken()
-          .then((idToken) =>
-            fetch('/api/auth/me', {
-              headers: { Authorization: `Bearer ${idToken}` },
-            }),
-          )
-          .then(async (res) => {
-            const contentType = res.headers.get('content-type') || '';
-            if (res.ok && contentType.includes('application/json')) {
-              const data = await res.json();
-              if (data?.user) {
-                setUser(data.user as AuthUser);
-              }
-            }
-          })
-          .catch(() => undefined);
+        void syncFirestoreMember(baseUser).then((syncedUser) => {
+          setUser((prev) => (prev?.uid === syncedUser.uid ? syncedUser : prev));
+        });
         return;
       }
 
@@ -199,33 +133,10 @@ export default function App() {
     void fetchEntrance();
   }
 
-  async function handleSecretAdminTrigger() {
-    try {
-      const res = await authFetch('/api/auth/secret-admin-trigger', {
-        method: 'POST',
-      });
-      const contentType = res.headers.get('content-type') || '';
-      if (res.ok && contentType.includes('application/json')) {
-        const data = await res.json();
-        if (data.token) {
-          setAdminSessionToken(data.token);
-        }
-        setAdminUnlocked(true);
-        setActiveView('admin');
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-        void fetchEntrance();
-        return;
-      }
-      if (res.status === 404 || !contentType.includes('application/json')) {
-        setAdminUnlocked(true);
-        setActiveView('admin');
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-      }
-    } catch {
-      setAdminUnlocked(true);
-      setActiveView('admin');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
+  function handleSecretAdminTrigger() {
+    setAdminUnlocked(true);
+    setActiveView('admin');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   if (!authReady) {

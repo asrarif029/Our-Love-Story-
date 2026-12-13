@@ -14,7 +14,30 @@ import {
   Upload,
   Users,
 } from 'lucide-react';
-import { authFetch } from '../lib/firebase.ts';
+import { deleteFileFromSupabase, uploadFileToSupabase } from '../lib/supabase.ts';
+import {
+  createFirestoreCategory,
+  createFirestoreFutureItem,
+  createFirestoreLetter,
+  createFirestoreMemory,
+  createFirestoreSong,
+  createFirestoreTimeline,
+  deleteFirestoreCategory,
+  deleteFirestoreFutureItem,
+  deleteFirestoreLetter,
+  deleteFirestoreMemory,
+  deleteFirestoreSong,
+  deleteFirestoreTimeline,
+  formatFriendlyFirestoreError,
+  listFirestoreMembers,
+  saveFirestoreSettings,
+  updateFirestoreFutureItem,
+  updateFirestoreLetter,
+  updateFirestoreMemberRole,
+  updateFirestoreMemory,
+  updateFirestoreSong,
+  updateFirestoreTimeline,
+} from '../lib/firestore-story.ts';
 import { useLanguage } from '../i18n/LanguageContext.tsx';
 import { formatDigits, pickText } from '../i18n/translations.ts';
 import type {
@@ -164,8 +187,8 @@ const ADMIN_COPY = {
     promoteAdmin: 'Promote to Admin',
     messages: {
       settingsSaved: 'Website settings saved.',
-      imageUploaded: 'Image uploaded to private storage. Click Save Settings to apply.',
-      mediaUploaded: 'Media uploaded privately. Complete details and click Add Memory.',
+      imageUploaded: 'Image uploaded to Supabase Storage and saved to Firestore.',
+      mediaUploaded: 'Media uploaded to Supabase Storage. Complete details and click Add Memory.',
       categoryAdded: 'Category added.',
       categoryRemoved: 'Category removed.',
       memoryAdded: 'Memory added to gallery.',
@@ -292,8 +315,8 @@ const ADMIN_COPY = {
     promoteAdmin: 'অ্যাডমিন হিসেবে উন্নীত করুন',
     messages: {
       settingsSaved: 'ওয়েবসাইটের সেটিংস সংরক্ষণ করা হয়েছে।',
-      imageUploaded: 'ছবিটি নিরাপদ স্টোরেজে আপলোড হয়েছে। প্রয়োগ করতে সেটিংস সংরক্ষণ করুন।',
-      mediaUploaded: 'ফাইল আপলোড হয়েছে। তথ্য পূরণ করে স্মৃতি যোগ করুন।',
+      imageUploaded: 'ছবিটি Supabase Storage-এ আপলোড হয়ে Firestore-এ সংরক্ষিত হয়েছে।',
+      mediaUploaded: 'ফাইলটি Supabase Storage-এ আপলোড হয়েছে। তথ্য পূরণ করে স্মৃতি যোগ করুন।',
       categoryAdded: 'বিভাগ যোগ করা হয়েছে।',
       categoryRemoved: 'বিভাগ মুছে ফেলা হয়েছে।',
       memoryAdded: 'গ্যালারিতে স্মৃতি যোগ করা হয়েছে।',
@@ -506,43 +529,16 @@ export function AdminDashboard({
     setErrorMsg(msg);
   }
 
-  async function uploadFileToPrivateStorage(file: File): Promise<{ url: string; filename: string }> {
-    const formData = new FormData();
-    formData.append('file', file);
-    const res = await authFetch(
-      '/api/admin/upload',
-      {
-        method: 'POST',
-        body: formData,
-      },
-      true,
-    );
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'Upload failed.');
-    }
-    return { url: data.url, filename: data.filename };
-  }
-
   async function handleSaveSettings(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
     try {
-      const res = await authFetch(
-        '/api/admin/settings',
-        {
-          method: 'PUT',
-          body: JSON.stringify(settingsForm),
-        },
-        true,
-      );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not save settings.');
+      await saveFirestoreSettings(settingsForm);
       setSettingsForm((p) => ({ ...p, newVisitorPasscode: '', newAdminPassword: '' }));
       await onRefresh();
       notify(copy.messages.settingsSaved);
     } catch (err) {
-      fail(err instanceof Error ? err.message : 'Failed to save settings.');
+      fail(formatFriendlyFirestoreError(err, 'Failed to save settings.'));
     } finally {
       setBusy(false);
     }
@@ -553,14 +549,18 @@ export function AdminDashboard({
     targetField: 'heroImageUrl' | 'surprisePhotoUrl',
   ) {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setBusy(true);
     try {
-      const uploaded = await uploadFileToPrivateStorage(file);
+      const folder = targetField === 'heroImageUrl' ? 'hero' : 'surprise';
+      const uploaded = await uploadFileToSupabase(file, folder);
       setSettingsForm((prev) => ({ ...prev, [targetField]: uploaded.url }));
+      await saveFirestoreSettings({ [targetField]: uploaded.url });
+      await onRefresh();
       notify(copy.messages.imageUploaded);
     } catch (err) {
-      fail(err instanceof Error ? err.message : 'Upload failed.');
+      fail(formatFriendlyFirestoreError(err, 'Upload failed.'));
     } finally {
       setBusy(false);
     }
@@ -568,10 +568,11 @@ export function AdminDashboard({
 
   async function handleMemoryFileUpload(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setBusy(true);
     try {
-      const uploaded = await uploadFileToPrivateStorage(file);
+      const uploaded = await uploadFileToSupabase(file, 'memories');
       const isVideo = file.type.startsWith('video/');
       setNewMemory((prev) => ({
         ...prev,
@@ -592,26 +593,16 @@ export function AdminDashboard({
     name: string,
     nameBn: string,
   ): Promise<{ name: string; nameBn: string } | null> {
-    const res = await authFetch(
-      '/api/admin/categories',
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          name: name.trim(),
-          nameBn: nameBn.trim(),
-        }),
-      },
-      true,
-    );
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'Failed to add category.');
-    }
+    const created = await createFirestoreCategory({
+      name: name.trim(),
+      nameBn: nameBn.trim(),
+      sortOrder: story.categories.length + 1,
+    });
     await onRefresh();
     notify(copy.messages.categoryAdded);
     return {
-      name: data.category?.name || name.trim(),
-      nameBn: data.category?.nameBn || nameBn.trim(),
+      name: created.name,
+      nameBn: created.nameBn,
     };
   }
 
@@ -624,21 +615,20 @@ export function AdminDashboard({
       setNewCategory('');
       setNewCategoryBn('');
     } catch (err) {
-      fail(err instanceof Error ? err.message : 'Failed to add category.');
+      fail(formatFriendlyFirestoreError(err, 'Failed to add category.'));
     } finally {
       setBusy(false);
     }
   }
 
-  async function handleDeleteCategory(id: number) {
+  async function handleDeleteCategory(id: string | number) {
     setBusy(true);
     try {
-      const res = await authFetch(`/api/admin/categories/${id}`, { method: 'DELETE' }, true);
-      if (!res.ok) throw new Error('Failed to remove category.');
+      await deleteFirestoreCategory(id);
       await onRefresh();
       notify(copy.messages.categoryRemoved);
     } catch (err) {
-      fail(err instanceof Error ? err.message : 'Failed to delete category.');
+      fail(formatFriendlyFirestoreError(err, 'Failed to delete category.'));
     } finally {
       setBusy(false);
     }
@@ -648,16 +638,7 @@ export function AdminDashboard({
     e.preventDefault();
     setBusy(true);
     try {
-      const res = await authFetch(
-        '/api/admin/memories',
-        {
-          method: 'POST',
-          body: JSON.stringify(newMemory),
-        },
-        true,
-      );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      await createFirestoreMemory(newMemory);
       setNewMemory({
         mediaType: 'photo',
         title: '',
@@ -673,7 +654,7 @@ export function AdminDashboard({
       await onRefresh();
       notify(copy.messages.memoryAdded);
     } catch (err) {
-      fail(err instanceof Error ? err.message : 'Failed to create memory.');
+      fail(formatFriendlyFirestoreError(err, 'Failed to create memory.'));
     } finally {
       setBusy(false);
     }
@@ -684,35 +665,29 @@ export function AdminDashboard({
     if (!editingMemory) return;
     setBusy(true);
     try {
-      const res = await authFetch(
-        `/api/admin/memories/${editingMemory.id}`,
-        {
-          method: 'PUT',
-          body: JSON.stringify(editingMemory),
-        },
-        true,
-      );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      await updateFirestoreMemory(editingMemory);
       setEditingMemory(null);
       await onRefresh();
       notify(copy.messages.memoryUpdated);
     } catch (err) {
-      fail(err instanceof Error ? err.message : 'Failed to update memory.');
+      fail(formatFriendlyFirestoreError(err, 'Failed to update memory.'));
     } finally {
       setBusy(false);
     }
   }
 
-  async function handleDeleteMemory(id: number) {
+  async function handleDeleteMemory(id: string | number) {
     setBusy(true);
     try {
-      const res = await authFetch(`/api/admin/memories/${id}`, { method: 'DELETE' }, true);
-      if (!res.ok) throw new Error('Failed to delete memory.');
+      const target = story.memories.find((m) => m.id === id);
+      await deleteFirestoreMemory(id);
+      if (target?.storageFilename) {
+        await deleteFileFromSupabase(target.storageFilename);
+      }
       await onRefresh();
       notify(copy.messages.memoryDeleted);
     } catch (err) {
-      fail(err instanceof Error ? err.message : 'Failed to delete memory.');
+      fail(formatFriendlyFirestoreError(err, 'Failed to delete memory.'));
     } finally {
       setBusy(false);
     }
@@ -722,16 +697,7 @@ export function AdminDashboard({
     e.preventDefault();
     setBusy(true);
     try {
-      const res = await authFetch(
-        '/api/admin/timeline',
-        {
-          method: 'POST',
-          body: JSON.stringify(newTimeline),
-        },
-        true,
-      );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      await createFirestoreTimeline(newTimeline);
       setNewTimeline({
         milestoneType: 'Special Moment',
         milestoneTypeBn: 'বিশেষ মুহূর্ত',
@@ -747,7 +713,7 @@ export function AdminDashboard({
       await onRefresh();
       notify(copy.messages.timelineAdded);
     } catch (err) {
-      fail(err instanceof Error ? err.message : 'Failed to add timeline event.');
+      fail(formatFriendlyFirestoreError(err, 'Failed to add timeline event.'));
     } finally {
       setBusy(false);
     }
@@ -758,35 +724,25 @@ export function AdminDashboard({
     if (!editingTimeline) return;
     setBusy(true);
     try {
-      const res = await authFetch(
-        `/api/admin/timeline/${editingTimeline.id}`,
-        {
-          method: 'PUT',
-          body: JSON.stringify(editingTimeline),
-        },
-        true,
-      );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      await updateFirestoreTimeline(editingTimeline);
       setEditingTimeline(null);
       await onRefresh();
       notify(copy.messages.timelineUpdated);
     } catch (err) {
-      fail(err instanceof Error ? err.message : 'Failed to update timeline event.');
+      fail(formatFriendlyFirestoreError(err, 'Failed to update timeline event.'));
     } finally {
       setBusy(false);
     }
   }
 
-  async function handleDeleteTimeline(id: number) {
+  async function handleDeleteTimeline(id: string | number) {
     setBusy(true);
     try {
-      const res = await authFetch(`/api/admin/timeline/${id}`, { method: 'DELETE' }, true);
-      if (!res.ok) throw new Error('Failed to delete event.');
+      await deleteFirestoreTimeline(id);
       await onRefresh();
       notify(copy.messages.timelineDeleted);
     } catch (err) {
-      fail(err instanceof Error ? err.message : 'Failed to delete timeline event.');
+      fail(formatFriendlyFirestoreError(err, 'Failed to delete timeline event.'));
     } finally {
       setBusy(false);
     }
@@ -796,16 +752,7 @@ export function AdminDashboard({
     e.preventDefault();
     setBusy(true);
     try {
-      const res = await authFetch(
-        '/api/admin/letters',
-        {
-          method: 'POST',
-          body: JSON.stringify(newLetter),
-        },
-        true,
-      );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      await createFirestoreLetter(newLetter);
       setNewLetter({
         promptLabel: 'Open When You...',
         promptLabelBn: 'খোলো যখন...',
@@ -822,7 +769,7 @@ export function AdminDashboard({
       await onRefresh();
       notify(copy.messages.letterAdded);
     } catch (err) {
-      fail(err instanceof Error ? err.message : 'Failed to save letter.');
+      fail(formatFriendlyFirestoreError(err, 'Failed to save letter.'));
     } finally {
       setBusy(false);
     }
@@ -833,35 +780,25 @@ export function AdminDashboard({
     if (!editingLetter) return;
     setBusy(true);
     try {
-      const res = await authFetch(
-        `/api/admin/letters/${editingLetter.id}`,
-        {
-          method: 'PUT',
-          body: JSON.stringify(editingLetter),
-        },
-        true,
-      );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      await updateFirestoreLetter(editingLetter);
       setEditingLetter(null);
       await onRefresh();
       notify(copy.messages.letterUpdated);
     } catch (err) {
-      fail(err instanceof Error ? err.message : 'Failed to update letter.');
+      fail(formatFriendlyFirestoreError(err, 'Failed to update letter.'));
     } finally {
       setBusy(false);
     }
   }
 
-  async function handleDeleteLetter(id: number) {
+  async function handleDeleteLetter(id: string | number) {
     setBusy(true);
     try {
-      const res = await authFetch(`/api/admin/letters/${id}`, { method: 'DELETE' }, true);
-      if (!res.ok) throw new Error('Failed to delete letter.');
+      await deleteFirestoreLetter(id);
       await onRefresh();
       notify(copy.messages.letterDeleted);
     } catch (err) {
-      fail(err instanceof Error ? err.message : 'Failed to delete letter.');
+      fail(formatFriendlyFirestoreError(err, 'Failed to delete letter.'));
     } finally {
       setBusy(false);
     }
@@ -869,10 +806,11 @@ export function AdminDashboard({
 
   async function handleSongAudioUpload(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setBusy(true);
     try {
-      const uploaded = await uploadFileToPrivateStorage(file);
+      const uploaded = await uploadFileToSupabase(file, 'music');
       setNewSong((prev) => ({
         ...prev,
         audioUrl: uploaded.url,
@@ -887,20 +825,33 @@ export function AdminDashboard({
     }
   }
 
+  async function handleSongCoverUpload(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBusy(true);
+    try {
+      const uploaded = await uploadFileToSupabase(file, 'covers');
+      setNewSong((prev) => ({
+        ...prev,
+        coverUrl: uploaded.url,
+      }));
+      notify(copy.messages.mediaUploaded);
+    } catch (err) {
+      fail(err instanceof Error ? err.message : 'Cover image upload failed.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleCreateSong(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
     try {
-      const res = await authFetch(
-        '/api/admin/songs',
-        {
-          method: 'POST',
-          body: JSON.stringify(newSong),
-        },
-        true,
-      );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      await createFirestoreSong({
+        ...newSong,
+        sortOrder: story.songs.length + 1,
+      });
       setNewSong({
         title: '',
         titleBn: '',
@@ -914,7 +865,7 @@ export function AdminDashboard({
       await onRefresh();
       notify(copy.messages.songAdded);
     } catch (err) {
-      fail(err instanceof Error ? err.message : 'Failed to add song.');
+      fail(formatFriendlyFirestoreError(err, 'Failed to add song.'));
     } finally {
       setBusy(false);
     }
@@ -925,35 +876,29 @@ export function AdminDashboard({
     if (!editingSong) return;
     setBusy(true);
     try {
-      const res = await authFetch(
-        `/api/admin/songs/${editingSong.id}`,
-        {
-          method: 'PUT',
-          body: JSON.stringify(editingSong),
-        },
-        true,
-      );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      await updateFirestoreSong(editingSong);
       setEditingSong(null);
       await onRefresh();
       notify(copy.messages.songUpdated);
     } catch (err) {
-      fail(err instanceof Error ? err.message : 'Failed to update song.');
+      fail(formatFriendlyFirestoreError(err, 'Failed to update song.'));
     } finally {
       setBusy(false);
     }
   }
 
-  async function handleDeleteSong(id: number) {
+  async function handleDeleteSong(id: string | number) {
     setBusy(true);
     try {
-      const res = await authFetch(`/api/admin/songs/${id}`, { method: 'DELETE' }, true);
-      if (!res.ok) throw new Error('Failed to delete song.');
+      const target = story.songs.find((s) => s.id === id);
+      await deleteFirestoreSong(id);
+      if (target?.storageFilename) {
+        await deleteFileFromSupabase(target.storageFilename);
+      }
       await onRefresh();
       notify(copy.messages.songDeleted);
     } catch (err) {
-      fail(err instanceof Error ? err.message : 'Failed to delete song.');
+      fail(formatFriendlyFirestoreError(err, 'Failed to delete song.'));
     } finally {
       setBusy(false);
     }
@@ -963,16 +908,10 @@ export function AdminDashboard({
     e.preventDefault();
     setBusy(true);
     try {
-      const res = await authFetch(
-        '/api/admin/future',
-        {
-          method: 'POST',
-          body: JSON.stringify(newFuture),
-        },
-        true,
-      );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      await createFirestoreFutureItem({
+        ...newFuture,
+        sortOrder: story.futureItems.length + 1,
+      });
       setNewFuture({
         sectionType: 'dream',
         title: '',
@@ -986,7 +925,7 @@ export function AdminDashboard({
       await onRefresh();
       notify(copy.messages.futureAdded);
     } catch (err) {
-      fail(err instanceof Error ? err.message : 'Failed to add future item.');
+      fail(formatFriendlyFirestoreError(err, 'Failed to add future item.'));
     } finally {
       setBusy(false);
     }
@@ -997,21 +936,12 @@ export function AdminDashboard({
     if (!editingFuture) return;
     setBusy(true);
     try {
-      const res = await authFetch(
-        `/api/admin/future/${editingFuture.id}`,
-        {
-          method: 'PUT',
-          body: JSON.stringify(editingFuture),
-        },
-        true,
-      );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      await updateFirestoreFutureItem(editingFuture.id, editingFuture);
       setEditingFuture(null);
       await onRefresh();
       notify(copy.messages.futureUpdated);
     } catch (err) {
-      fail(err instanceof Error ? err.message : 'Failed to update future item.');
+      fail(formatFriendlyFirestoreError(err, 'Failed to update future item.'));
     } finally {
       setBusy(false);
     }
@@ -1020,32 +950,23 @@ export function AdminDashboard({
   async function handleToggleFulfilled(item: FutureItem) {
     setBusy(true);
     try {
-      const res = await authFetch(
-        `/api/admin/future/${item.id}`,
-        {
-          method: 'PUT',
-          body: JSON.stringify({ isFulfilled: !item.isFulfilled }),
-        },
-        true,
-      );
-      if (!res.ok) throw new Error('Failed to update status.');
+      await updateFirestoreFutureItem(item.id, { isFulfilled: !item.isFulfilled });
       await onRefresh();
     } catch (err) {
-      fail(err instanceof Error ? err.message : 'Failed to update status.');
+      fail(formatFriendlyFirestoreError(err, 'Failed to update status.'));
     } finally {
       setBusy(false);
     }
   }
 
-  async function handleDeleteFuture(id: number) {
+  async function handleDeleteFuture(id: string | number) {
     setBusy(true);
     try {
-      const res = await authFetch(`/api/admin/future/${id}`, { method: 'DELETE' }, true);
-      if (!res.ok) throw new Error('Failed to remove item.');
+      await deleteFirestoreFutureItem(id);
       await onRefresh();
       notify(copy.messages.futureDeleted);
     } catch (err) {
-      fail(err instanceof Error ? err.message : 'Failed to delete item.');
+      fail(formatFriendlyFirestoreError(err, 'Failed to delete item.'));
     } finally {
       setBusy(false);
     }
@@ -1053,20 +974,10 @@ export function AdminDashboard({
 
   async function loadMembers() {
     try {
-      const usersRes = await authFetch('/api/admin/users', {}, true);
-      const contentType = usersRes.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) {
-        setMembers([]);
-        return;
-      }
-      const usersData = await usersRes.json();
-      if (!usersRes.ok) {
-        fail(usersData.error || 'Failed to load member accounts.');
-        return;
-      }
-      setMembers(usersData.users || []);
+      const list = await listFirestoreMembers();
+      setMembers(list);
     } catch (err) {
-      fail(err instanceof Error ? err.message : 'Failed to load member accounts.');
+      fail(formatFriendlyFirestoreError(err, 'Failed to load member accounts.'));
     }
   }
 
@@ -1080,20 +991,11 @@ export function AdminDashboard({
     const nextRole = member.role === 'admin' ? 'visitor' : 'admin';
     setBusy(true);
     try {
-      const res = await authFetch(
-        `/api/admin/users/${member.id}/role`,
-        {
-          method: 'PUT',
-          body: JSON.stringify({ role: nextRole }),
-        },
-        true,
-      );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      await updateFirestoreMemberRole(member.id, nextRole);
       await loadMembers();
       notify(`${member.email} -> ${nextRole}`);
     } catch (err) {
-      fail(err instanceof Error ? err.message : 'Failed to update role.');
+      fail(formatFriendlyFirestoreError(err, 'Failed to update role.'));
     } finally {
       setBusy(false);
     }
@@ -1593,7 +1495,7 @@ export function AdminDashboard({
                 required
                 value={newMemory.mediaUrl}
                 onChange={(e) => setNewMemory({ ...newMemory, mediaUrl: e.target.value })}
-                placeholder="/api/media/... or https://..."
+                placeholder="https://..."
                 className={inputClass}
               />
             </div>
@@ -2335,13 +2237,27 @@ export function AdminDashboard({
                   className={inputClass}
                 />
               </div>
-              <input
-                type="text"
-                value={newSong.coverUrl}
-                onChange={(e) => setNewSong({ ...newSong, coverUrl: e.target.value })}
-                placeholder={copy.coverUrlPlaceholder}
-                className={inputClass}
-              />
+              <div className="flex gap-2 items-center">
+                <input
+                  type="text"
+                  value={newSong.coverUrl}
+                  onChange={(e) => setNewSong({ ...newSong, coverUrl: e.target.value })}
+                  placeholder={copy.coverUrlPlaceholder}
+                  className={inputClass}
+                />
+                <label
+                  title={copy.upload}
+                  className="shrink-0 inline-flex items-center justify-center p-2.5 rounded-xl bg-[#24151D] border border-[#D4AF70]/35 text-[#D4AF70] hover:border-[#D4AF70] cursor-pointer"
+                >
+                  <Upload className="w-4 h-4" />
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="sr-only"
+                    onChange={handleSongCoverUpload}
+                  />
+                </label>
+              </div>
               <input
                 type="text"
                 value={newSong.audioUrl}

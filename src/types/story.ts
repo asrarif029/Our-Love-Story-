@@ -24,7 +24,7 @@ export interface EntranceInfo {
 }
 
 export interface SiteSettings {
-  id: number;
+  id: string | number;
   siteTitle: string;
   siteTitleBn: string;
   tagline: string;
@@ -63,14 +63,14 @@ export interface SiteSettings {
 }
 
 export interface MemoryCategory {
-  id: number;
+  id: string | number;
   name: string;
   nameBn: string;
   sortOrder: number;
 }
 
 export interface MemoryItem {
-  id: number;
+  id: string | number;
   mediaType: 'photo' | 'video';
   title: string;
   titleBn: string;
@@ -85,7 +85,7 @@ export interface MemoryItem {
 }
 
 export interface TimelineEventItem {
-  id: number;
+  id: string | number;
   milestoneType: string;
   milestoneTypeBn: string;
   title: string;
@@ -100,7 +100,7 @@ export interface TimelineEventItem {
 }
 
 export interface LoveLetterItem {
-  id: number;
+  id: string | number;
   promptLabel: string;
   promptLabelBn: string;
   title: string;
@@ -116,7 +116,7 @@ export interface LoveLetterItem {
 }
 
 export interface SongItem {
-  id: number;
+  id: string | number;
   title: string;
   titleBn: string;
   artist: string;
@@ -130,7 +130,7 @@ export interface SongItem {
 }
 
 export interface FutureItem {
-  id: number;
+  id: string | number;
   sectionType: 'dream' | 'place' | 'wishlist' | 'promise';
   title: string;
   titleBn: string;
@@ -154,7 +154,7 @@ export interface StoryPayload {
 }
 
 export interface MemberRecord {
-  id: number;
+  id: string | number;
   uid: string;
   email: string;
   displayName: string;

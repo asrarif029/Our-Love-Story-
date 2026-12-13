@@ -51,6 +51,15 @@ export function PrivateEntrance({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ passcode: passcode.trim() }),
       });
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        setErrorMsg(
+          lang === 'bn'
+            ? 'এই হোস্টিংয়ে পাসকোড সার্ভার উপলব্ধ নয়। অনুগ্রহ করে Google Sign-In ব্যবহার করুন।'
+            : 'Passcode verification server is unavailable here. Please use Google Sign-In.',
+        );
+        return;
+      }
       const data = await res.json();
 
       if (!res.ok) {
