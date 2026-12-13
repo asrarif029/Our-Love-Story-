@@ -1,0 +1,6 @@
+{
+  "name": "Our Love Story",
+  "description": "Every Moment With You Is Special — A private, luxury anniversary sanctuary for celebrating memories, milestones, love letters, music, and shared dreams.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
