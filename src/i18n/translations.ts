@@ -51,11 +51,9 @@ export const UI_COPY = {
       unlocking: 'Unlocking...',
       forgotPasscode: 'Forgot or need to reset the passcode?',
       forgotHelp:
-        'Passcodes are verified on the server and never stored in plain text. Your partner can reset the guest passcode anytime from the Admin Studio.',
+        'Passcodes are stored as secure hashes in Firebase Firestore and never stored in plain text. Your partner can update the guest passcode anytime from the Admin Studio.',
       firstRunHint:
         'No passcode has been configured yet. Create one now to enter as a guest, or sign in with Google.',
-      noPasscodeYet:
-        'No guest passcode is active yet. Sign in with Google or ask the site owner to set a passcode.',
       googleNote:
         'Sign in with any Google account to enter Our Love Story immediately.',
       googleBtn: 'Continue with Google',
@@ -247,11 +245,9 @@ export const UI_COPY = {
       unlocking: 'খোলা হচ্ছে...',
       forgotPasscode: 'পাসকোড ভুলে গেছ বা পরিবর্তন করতে চাও?',
       forgotHelp:
-        'পাসকোডগুলো সার্ভারে নিরাপদভাবে যাচাই করা হয়। সাইটের মালিক অ্যাডমিন স্টুডিও থেকে যেকোনো সময় অতিথি পাসকোড রিসেট করতে পারবেন।',
+        'পাসকোডগুলো নিরাপদ হ্যাশ আকারে Firebase Firestore-এ সংরক্ষিত থাকে। সাইটের মালিক অ্যাডমিন স্টুডিও থেকে যেকোনো সময় অতিথি পাসকোড পরিবর্তন করতে পারবেন।',
       firstRunHint:
         'এখনও কোনো পাসকোড নির্ধারণ করা হয়নি। অতিথি হিসেবে প্রবেশের জন্য একটি পাসকোড তৈরি করো, অথবা গুগল দিয়ে সাইন ইন করো।',
-      noPasscodeYet:
-        'এখনও কোনো অতিথি পাসকোড সক্রিয় নেই। গুগল দিয়ে সাইন ইন করো অথবা সাইটের মালিককে পাসকোড সেট করতে বলো।',
       googleNote:
         'আমাদের ভালোবাসার গল্পে সরাসরি প্রবেশ করতে তোমার যেকোনো গুগল অ্যাকাউন্ট দিয়ে সাইন ইন করো।',
       googleBtn: 'গুগল দিয়ে প্রবেশ করো',

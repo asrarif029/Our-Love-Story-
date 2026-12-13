@@ -2813,15 +2813,26 @@ export function AdminDashboard({
       {tab === 'members' && (
         <div className="mt-8 space-y-8">
           <form onSubmit={handleSaveQuickPasscode} className="glass-wine rounded-2xl p-6 space-y-4">
-            <div>
-              <h2 className="font-serif text-2xl text-[#F4E9E9]">
-                {t.admin.setVisitorPasscodeLabel}
-              </h2>
-              <p className="text-sm text-[#F4E9E9]/75 mt-1">
-                {lang === 'bn'
-                  ? 'এখান থেকে সেভ করা পাসকোড সরাসরি Firestore-এ সংরক্ষিত হবে এবং ভিজিটররা সাথে সাথে প্রবেশদ্বারে ব্যবহার করতে পারবে।'
-                  : 'Passcodes saved here are stored securely in Firebase Firestore and work immediately at the private entrance.'}
-              </p>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h2 className="font-serif text-2xl text-[#F4E9E9]">
+                  {t.admin.setVisitorPasscodeLabel}
+                </h2>
+                <p className="text-sm text-[#F4E9E9]/75 mt-1">
+                  {lang === 'bn'
+                    ? 'এখান থেকে সেভ করা পাসকোড সরাসরি Firestore-এ সংরক্ষিত হবে এবং ভিজিটররা সাথে সাথে প্রবেশদ্বারে ব্যবহার করতে পারবে।'
+                    : 'Passcodes saved here are stored securely in Firebase Firestore and work immediately at the private entrance.'}
+                </p>
+              </div>
+              <span className="text-xs px-3 py-1 rounded-full bg-[#24151D] border border-[#D4AF70]/35 text-[#D4AF70] self-start">
+                {story.settings.hasVisitorPasscode
+                  ? lang === 'bn'
+                    ? 'Firestore-এ সক্রিয়'
+                    : 'Active in Firestore'
+                  : lang === 'bn'
+                    ? 'সেট করা হয়নি'
+                    : 'Not set yet'}
+              </span>
             </div>
             <div className="flex flex-col sm:flex-row gap-3">
               <input

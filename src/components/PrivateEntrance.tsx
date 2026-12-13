@@ -239,11 +239,6 @@ export function PrivateEntrance({
                   {t.entrance.firstRunHint}
                 </p>
               )}
-              {entrance && !entrance.hasVisitorPasscode && entrance.hasAdminAccount && (
-                <p className="mt-2 text-xs text-[#E7A6B9]/85 leading-relaxed">
-                  {t.entrance.noPasscodeYet}
-                </p>
-              )}
             </div>
 
             <button
