@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { Lock, Shield, X } from 'lucide-react';
 import { useLanguage } from '../i18n/LanguageContext.tsx';
 import { setAdminSessionToken } from '../lib/firebase.ts';
+import { verifyOrSetupFirestoreAdminPassword } from '../lib/firestore-story.ts';
 
 interface AdminLoginModalProps {
   open: boolean;
@@ -19,7 +20,7 @@ export function AdminLoginModal({
   onClose,
   onSuccess,
 }: AdminLoginModalProps) {
-  const { t } = useLanguage();
+  const { lang, t } = useLanguage();
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -36,26 +37,13 @@ export function AdminLoginModal({
 
     setSubmitting(true);
     try {
-      const endpoint = isFirstRunSetup
-        ? '/api/auth/bootstrap-admin-password'
-        : '/api/auth/admin-login';
-
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: password.trim() }),
-      });
-      const contentType = res.headers.get('content-type') || '';
-      const data = contentType.includes('application/json')
-        ? await res.json()
-        : { error: `Server error (${res.status}). Please try again.` };
-
-      if (!res.ok) {
-        setErrorMsg(data.error || 'Authentication failed.');
+      const result = await verifyOrSetupFirestoreAdminPassword(password, lang);
+      if (result.ok === false) {
+        setErrorMsg(result.error);
         return;
       }
 
-      setAdminSessionToken(data.token);
+      setAdminSessionToken(result.token);
       setPassword('');
       onSuccess();
     } catch (err) {

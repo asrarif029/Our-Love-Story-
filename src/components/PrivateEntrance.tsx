@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { motion } from 'motion/react';
 import { Globe, Heart, KeyRound, Lock, ShieldCheck } from 'lucide-react';
 import { signInWithGoogle, setVisitorSessionToken } from '../lib/firebase.ts';
+import { verifyOrSetupFirestoreVisitorPasscode } from '../lib/firestore-story.ts';
 import type { AuthUser, EntranceInfo } from '../types/story.ts';
 import { useLanguage } from '../i18n/LanguageContext.tsx';
 import { pickText } from '../i18n/translations.ts';
@@ -42,34 +43,15 @@ export function PrivateEntrance({
 
     setSubmitting(true);
     try {
-      const endpoint = isFirstRunPasscodeSetup
-        ? '/api/auth/bootstrap-passcode'
-        : '/api/auth/passcode-login';
-
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ passcode: passcode.trim() }),
-      });
-      const contentType = res.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) {
-        setErrorMsg(
-          lang === 'bn'
-            ? 'এই হোস্টিংয়ে পাসকোড সার্ভার উপলব্ধ নয়। অনুগ্রহ করে Google Sign-In ব্যবহার করুন।'
-            : 'Passcode verification server is unavailable here. Please use Google Sign-In.',
-        );
-        return;
-      }
-      const data = await res.json();
-
-      if (!res.ok) {
-        setErrorMsg(data.error || t.entrance.reachErr);
+      const result = await verifyOrSetupFirestoreVisitorPasscode(passcode, lang);
+      if (result.ok === false) {
+        setErrorMsg(result.error);
         return;
       }
 
-      setVisitorSessionToken(data.token);
+      setVisitorSessionToken(result.token);
       setPasscode('');
-      onAuthenticated(data.user);
+      onAuthenticated(result.user);
     } catch {
       setErrorMsg(t.entrance.reachErr);
     } finally {

@@ -38,6 +38,7 @@ import {
   updateFirestoreSong,
   updateFirestoreTimeline,
 } from '../lib/firestore-story.ts';
+import { DEFAULT_MEMORY_CATEGORIES } from '../lib/default-categories.ts';
 import { useLanguage } from '../i18n/LanguageContext.tsx';
 import { formatDigits, pickText } from '../i18n/translations.ts';
 import type {
@@ -435,8 +436,8 @@ export function AdminDashboard({
     caption: '',
     captionBn: '',
     memoryDate: new Date().toISOString().slice(0, 10),
-    category: story.categories[0]?.name || '',
-    categoryBn: story.categories[0]?.nameBn || '',
+    category: story.categories[0]?.name || DEFAULT_MEMORY_CATEGORIES[0].name,
+    categoryBn: story.categories[0]?.nameBn || DEFAULT_MEMORY_CATEGORIES[0].nameBn,
     mediaUrl: '',
     storageFilename: '',
   });
@@ -516,8 +517,9 @@ export function AdminDashboard({
   });
   const [editingFuture, setEditingFuture] = useState<FutureItem | null>(null);
 
-  // Members
+  // Members & quick passcode
   const [members, setMembers] = useState<MemberRecord[]>([]);
+  const [quickPasscode, setQuickPasscode] = useState('');
 
   function notify(msg: string) {
     setErrorMsg('');
@@ -646,8 +648,8 @@ export function AdminDashboard({
         caption: '',
         captionBn: '',
         memoryDate: new Date().toISOString().slice(0, 10),
-        category: story.categories[0]?.name || '',
-        categoryBn: story.categories[0]?.nameBn || '',
+        category: story.categories[0]?.name || DEFAULT_MEMORY_CATEGORIES[0].name,
+        categoryBn: story.categories[0]?.nameBn || DEFAULT_MEMORY_CATEGORIES[0].nameBn,
         mediaUrl: '',
         storageFilename: '',
       });
@@ -996,6 +998,23 @@ export function AdminDashboard({
       notify(`${member.email} -> ${nextRole}`);
     } catch (err) {
       fail(formatFriendlyFirestoreError(err, 'Failed to update role.'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveQuickPasscode(e: FormEvent) {
+    e.preventDefault();
+    const trimmed = quickPasscode.trim();
+    if (!trimmed) return;
+    setBusy(true);
+    try {
+      await saveFirestoreSettings({ newVisitorPasscode: trimmed });
+      setQuickPasscode('');
+      await onRefresh();
+      notify(copy.messages.settingsSaved);
+    } catch (err) {
+      fail(formatFriendlyFirestoreError(err, 'Failed to save passcode.'));
     } finally {
       setBusy(false);
     }
@@ -2793,6 +2812,40 @@ export function AdminDashboard({
       {/* TAB 8: ACCESS & MEMBERS */}
       {tab === 'members' && (
         <div className="mt-8 space-y-8">
+          <form onSubmit={handleSaveQuickPasscode} className="glass-wine rounded-2xl p-6 space-y-4">
+            <div>
+              <h2 className="font-serif text-2xl text-[#F4E9E9]">
+                {t.admin.setVisitorPasscodeLabel}
+              </h2>
+              <p className="text-sm text-[#F4E9E9]/75 mt-1">
+                {lang === 'bn'
+                  ? 'এখান থেকে সেভ করা পাসকোড সরাসরি Firestore-এ সংরক্ষিত হবে এবং ভিজিটররা সাথে সাথে প্রবেশদ্বারে ব্যবহার করতে পারবে।'
+                  : 'Passcodes saved here are stored securely in Firebase Firestore and work immediately at the private entrance.'}
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-3">
+              <input
+                type="password"
+                value={quickPasscode}
+                onChange={(e) => setQuickPasscode(e.target.value)}
+                placeholder={
+                  story.settings.hasVisitorPasscode
+                    ? copy.fields.passcodePlaceholderKeep
+                    : copy.fields.passcodePlaceholderNew
+                }
+                className={inputClass}
+              />
+              <button
+                type="submit"
+                disabled={busy || !quickPasscode.trim()}
+                className="px-5 py-2.5 rounded-xl bg-[#D4AF70] text-[#24151D] font-semibold text-sm inline-flex items-center justify-center gap-2 shrink-0 hover:brightness-105 disabled:opacity-50"
+              >
+                <Save className="w-4 h-4" />
+                <span>{t.admin.saveSettings}</span>
+              </button>
+            </div>
+          </form>
+
           <div className="glass-wine rounded-2xl p-6 space-y-5">
             <div>
               <h2 className="font-serif text-2xl text-[#F4E9E9]">{copy.membersHeading}</h2>

@@ -12,10 +12,12 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { auth, db } from './firebase.ts';
+import { DEFAULT_MEMORY_CATEGORIES } from './default-categories.ts';
 import type {
   AuthUser,
   EntranceInfo,
   FutureItem,
+  Language,
   LoveLetterItem,
   MemberRecord,
   MemoryCategory,
@@ -25,6 +27,68 @@ import type {
   StoryPayload,
   TimelineEventItem,
 } from '../types/story.ts';
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function createRandomSalt(byteLength = 16): string {
+  const bytes = new Uint8Array(byteLength);
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < byteLength; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return bytesToHex(bytes);
+}
+
+async function sha256Hex(input: string): Promise<string> {
+  const data = new TextEncoder().encode(input);
+  if (typeof globalThis.crypto?.subtle?.digest === 'function') {
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', data);
+    return bytesToHex(new Uint8Array(digest));
+  }
+  // Minimal deterministic fallback if subtle crypto is unavailable in non-HTTPS context
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < data.length; i += 1) {
+    h1 ^= data[i];
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= data[i] + i;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+export async function hashBrowserPasscode(passcode: string): Promise<string> {
+  const salt = createRandomSalt(16);
+  const hash = await sha256Hex(`${salt}:${passcode}`);
+  return `sha256:${salt}:${hash}`;
+}
+
+export async function verifyBrowserPasscode(
+  passcode: string,
+  storedHash: string,
+): Promise<boolean> {
+  if (!storedHash) return false;
+  if (storedHash.startsWith('sha256:')) {
+    const parts = storedHash.split(':');
+    if (parts.length !== 3) return false;
+    const [, salt, expectedHex] = parts;
+    if (!salt || !expectedHex) return false;
+    const actualHex = await sha256Hex(`${salt}:${passcode}`);
+    return actualHex === expectedHex;
+  }
+  return passcode === storedHash;
+}
+
+function createClientSessionToken(prefix: 'v1' | 'a1'): string {
+  return `${prefix}.${createRandomSalt(16)}.${Date.now().toString(36)}`;
+}
 
 enum OperationType {
   CREATE = 'create',
@@ -205,18 +269,34 @@ function mergeSettings(raw?: Record<string, unknown>): SiteSettings {
     finalWishes: typeof raw.finalWishes === 'string' ? raw.finalWishes : '',
     finalWishesBn: typeof raw.finalWishesBn === 'string' ? raw.finalWishesBn : '',
     isDemoContent: false,
-    hasVisitorPasscode: Boolean(raw.hasVisitorPasscode),
-    hasAdminPassword: Boolean(raw.hasAdminPassword),
+    hasVisitorPasscode: Boolean(
+      raw.hasVisitorPasscode || raw.visitorPasscodeHash || raw.visitorPasscode,
+    ),
+    hasAdminPassword: Boolean(raw.hasAdminPassword || raw.adminPasswordHash),
     hasEnvAdminPassword: false,
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
   };
 }
 
 export async function fetchFirestoreEntranceInfo(): Promise<EntranceInfo | null> {
-  const path = `${SETTINGS_COLLECTION}/${SETTINGS_DOC_ID}`;
   try {
     const snap = await getDoc(doc(db, SETTINGS_COLLECTION, SETTINGS_DOC_ID));
-    if (!snap.exists()) return null;
+    if (!snap.exists()) {
+      return {
+        siteTitle: EMPTY_SETTINGS.siteTitle,
+        siteTitleBn: EMPTY_SETTINGS.siteTitleBn,
+        tagline: EMPTY_SETTINGS.tagline,
+        taglineBn: EMPTY_SETTINGS.taglineBn,
+        welcomeTitle: EMPTY_SETTINGS.welcomeTitle,
+        welcomeTitleBn: EMPTY_SETTINGS.welcomeTitleBn,
+        welcomeMessage: EMPTY_SETTINGS.welcomeMessage,
+        welcomeMessageBn: EMPTY_SETTINGS.welcomeMessageBn,
+        hasVisitorPasscode: false,
+        hasAdminPassword: false,
+        hasEnvAdminPassword: false,
+        hasAdminAccount: false,
+      };
+    }
     const s = mergeSettings(snap.data() as Record<string, unknown>);
     return {
       siteTitle: s.siteTitle,
@@ -230,12 +310,178 @@ export async function fetchFirestoreEntranceInfo(): Promise<EntranceInfo | null>
       hasVisitorPasscode: s.hasVisitorPasscode,
       hasAdminPassword: s.hasAdminPassword,
       hasEnvAdminPassword: s.hasEnvAdminPassword,
-      hasAdminAccount: true,
+      hasAdminAccount: Boolean(s.hasVisitorPasscode || s.hasAdminPassword),
     };
   } catch {
-    // Public entrance screen may load before auth when Firestore rules require auth
-    void path;
     return null;
+  }
+}
+
+export async function verifyOrSetupFirestoreVisitorPasscode(
+  passcode: string,
+  lang: Language,
+): Promise<{ ok: true; token: string; user: AuthUser } | { ok: false; error: string }> {
+  const trimmed = passcode.trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      error:
+        lang === 'bn'
+          ? 'অনুগ্রহ করে তোমার ব্যক্তিগত পাসকোড লেখো।'
+          : 'Please enter your private passcode.',
+    };
+  }
+
+  const path = `${SETTINGS_COLLECTION}/${SETTINGS_DOC_ID}`;
+  try {
+    const ref = doc(db, SETTINGS_COLLECTION, SETTINGS_DOC_ID);
+    const snap = await getDoc(ref);
+    const raw = snap.exists() ? (snap.data() as Record<string, unknown>) : {};
+
+    const storedHash =
+      typeof raw.visitorPasscodeHash === 'string' && raw.visitorPasscodeHash.trim()
+        ? raw.visitorPasscodeHash.trim()
+        : typeof raw.visitorPasscode === 'string' && raw.visitorPasscode.trim()
+          ? raw.visitorPasscode.trim()
+          : '';
+
+    if (storedHash) {
+      const matched = await verifyBrowserPasscode(trimmed, storedHash);
+      if (!matched) {
+        return {
+          ok: false,
+          error:
+            lang === 'bn'
+              ? 'ভুল পাসকোড দেওয়া হয়েছে। আবার চেষ্টা করো।'
+              : 'Incorrect private passcode. Please try again.',
+        };
+      }
+      return {
+        ok: true,
+        token: createClientSessionToken('v1'),
+        user: {
+          uid: 'private-guest',
+          email: 'Private Guest',
+          displayName: 'My Love',
+          role: 'visitor',
+          authType: 'passcode',
+        },
+      };
+    }
+
+    if (trimmed.length < 4) {
+      return {
+        ok: false,
+        error:
+          lang === 'bn'
+            ? 'পাসকোড কমপক্ষে ৪ অক্ষরের হতে হবে।'
+            : 'Passcode must be at least 4 characters.',
+      };
+    }
+
+    const visitorPasscodeHash = await hashBrowserPasscode(trimmed);
+    await setDoc(
+      ref,
+      {
+        visitorPasscodeHash,
+        hasVisitorPasscode: true,
+        isDemoContent: false,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true },
+    );
+
+    return {
+      ok: true,
+      token: createClientSessionToken('v1'),
+      user: {
+        uid: 'private-guest',
+        email: 'Private Guest',
+        displayName: 'My Love',
+        role: 'visitor',
+        authType: 'passcode',
+      },
+    };
+  } catch (err) {
+    void path;
+    return {
+      ok: false,
+      error: formatFriendlyFirestoreError(
+        err,
+        lang === 'bn'
+          ? 'পাসকোড যাচাই করা যায়নি। আবার চেষ্টা করো।'
+          : 'Unable to verify passcode right now.',
+      ),
+    };
+  }
+}
+
+export async function verifyOrSetupFirestoreAdminPassword(
+  password: string,
+  lang: Language,
+): Promise<{ ok: true; token: string } | { ok: false; error: string }> {
+  const trimmed = password.trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      error: lang === 'bn' ? 'অ্যাডমিন পাসওয়ার্ড লেখো।' : 'Please enter the admin password.',
+    };
+  }
+
+  try {
+    const ref = doc(db, SETTINGS_COLLECTION, SETTINGS_DOC_ID);
+    const snap = await getDoc(ref);
+    const raw = snap.exists() ? (snap.data() as Record<string, unknown>) : {};
+    const storedHash =
+      typeof raw.adminPasswordHash === 'string' && raw.adminPasswordHash.trim()
+        ? raw.adminPasswordHash.trim()
+        : '';
+
+    if (storedHash) {
+      const matched = await verifyBrowserPasscode(trimmed, storedHash);
+      if (!matched) {
+        return {
+          ok: false,
+          error:
+            lang === 'bn'
+              ? 'ভুল অ্যাডমিন পাসওয়ার্ড দেওয়া হয়েছে।'
+              : 'Incorrect admin password.',
+        };
+      }
+      return { ok: true, token: createClientSessionToken('a1') };
+    }
+
+    if (trimmed.length < 6) {
+      return {
+        ok: false,
+        error:
+          lang === 'bn'
+            ? 'অ্যাডমিন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।'
+            : 'Admin password must be at least 6 characters.',
+      };
+    }
+
+    const adminPasswordHash = await hashBrowserPasscode(trimmed);
+    await setDoc(
+      ref,
+      {
+        adminPasswordHash,
+        hasAdminPassword: true,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true },
+    );
+    return { ok: true, token: createClientSessionToken('a1') };
+  } catch (err) {
+    return {
+      ok: false,
+      error: formatFriendlyFirestoreError(
+        err,
+        lang === 'bn'
+          ? 'অ্যাডমিন পাসওয়ার্ড যাচাই করা যায়নি।'
+          : 'Unable to verify admin password right now.',
+      ),
+    };
   }
 }
 
@@ -252,6 +498,27 @@ async function listCollection<T>(colName: string): Promise<Array<T & { id: strin
   }
 }
 
+async function ensureDefaultFirestoreCategories(): Promise<MemoryCategory[]> {
+  try {
+    await Promise.all(
+      DEFAULT_MEMORY_CATEGORIES.map((cat) =>
+        setDoc(
+          doc(db, 'categories', String(cat.id)),
+          {
+            name: cat.name,
+            nameBn: cat.nameBn,
+            sortOrder: cat.sortOrder,
+          },
+          { merge: true },
+        ),
+      ),
+    );
+  } catch {
+    // Still return defaults even if current session lacks write permission
+  }
+  return DEFAULT_MEMORY_CATEGORIES.map((cat) => ({ ...cat }));
+}
+
 export async function fetchFirestoreStoryPayload(): Promise<StoryPayload> {
   const settingsPath = `${SETTINGS_COLLECTION}/${SETTINGS_DOC_ID}`;
   let settings = { ...EMPTY_SETTINGS };
@@ -264,7 +531,7 @@ export async function fetchFirestoreStoryPayload(): Promise<StoryPayload> {
     handleFirestoreError(error, OperationType.GET, settingsPath);
   }
 
-  const [categories, memories, timeline, letters, songs, futureItems] = await Promise.all([
+  const [fetchedCategories, memories, timeline, letters, songs, futureItems] = await Promise.all([
     listCollection<Omit<MemoryCategory, 'id'>>('categories'),
     listCollection<Omit<MemoryItem, 'id'>>('memories'),
     listCollection<Omit<TimelineEventItem, 'id'>>('timeline'),
@@ -272,6 +539,11 @@ export async function fetchFirestoreStoryPayload(): Promise<StoryPayload> {
     listCollection<Omit<SongItem, 'id'>>('songs'),
     listCollection<Omit<FutureItem, 'id'>>('futureItems'),
   ]);
+
+  const categories: MemoryCategory[] =
+    fetchedCategories.length > 0
+      ? fetchedCategories
+      : await ensureDefaultFirestoreCategories();
 
   categories.sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
   memories.sort((a, b) => (b.memoryDate || b.createdAt || '').localeCompare(a.memoryDate || a.createdAt || ''));
@@ -334,6 +606,25 @@ export async function saveFirestoreSettings(
       cleanPayload[key] = updates[key];
     }
   }
+
+  const nextVisitorPasscode = updates.newVisitorPasscode?.trim();
+  if (nextVisitorPasscode) {
+    if (nextVisitorPasscode.length < 4) {
+      throw new Error('Visitor passcode must be at least 4 characters.');
+    }
+    cleanPayload.visitorPasscodeHash = await hashBrowserPasscode(nextVisitorPasscode);
+    cleanPayload.hasVisitorPasscode = true;
+  }
+
+  const nextAdminPassword = updates.newAdminPassword?.trim();
+  if (nextAdminPassword) {
+    if (nextAdminPassword.length < 6) {
+      throw new Error('Admin password must be at least 6 characters.');
+    }
+    cleanPayload.adminPasswordHash = await hashBrowserPasscode(nextAdminPassword);
+    cleanPayload.hasAdminPassword = true;
+  }
+
   cleanPayload.isDemoContent = false;
   cleanPayload.updatedAt = new Date().toISOString();
 
