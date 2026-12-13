@@ -1,17 +1,27 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
+import { getAnalytics, isSupported as isAnalyticsSupported } from 'firebase/analytics';
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
 
 const firebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || 'AIzaSyCM0XLJtNZvhhdYiGWf2WEUNGVBrpm2COc',
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || 'premium-anniversary-website.firebaseapp.com',
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || 'premium-anniversary-website',
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || 'premium-anniversary-website.firebasestorage.app',
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '899005065350',
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || '1:899005065350:web:1474fa7b69e5eb5aec8907',
-  measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || 'G-CF9C3SGVQ0',
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || 'AIzaSyD02HJeNQOtvq1SfsveeBJ_xLFLanO0FdU',
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || 'our-love-story-251e0.firebaseapp.com',
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || 'our-love-story-251e0',
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || 'our-love-story-251e0.firebasestorage.app',
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '183917794833',
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || '1:183917794833:web:ae7914cc653b9010f903b0',
+  measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || 'G-SVDEZ3P220',
 };
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+if (typeof window !== 'undefined') {
+  void isAnalyticsSupported()
+    .then((supported) => {
+      if (supported) {
+        getAnalytics(app);
+      }
+    })
+    .catch(() => undefined);
+}
 export const auth = getAuth(app);
 export const googleAuthProvider = new GoogleAuthProvider();
 googleAuthProvider.setCustomParameters({ prompt: 'select_account' });

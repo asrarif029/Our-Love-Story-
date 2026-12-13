@@ -94,12 +94,6 @@ export function FinalMessageSection({
           </div>
 
           <div className="flex items-center gap-6">
-            <a href="#memories" className="hover:text-[#D4AF70] transition-colors">
-              {t.final.memories}
-            </a>
-            <a href="#letters" className="hover:text-[#D4AF70] transition-colors">
-              {t.final.letters}
-            </a>
             <button
               type="button"
               onClick={onLogout}
